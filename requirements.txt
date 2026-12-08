@@ -1,0 +1,3 @@
+ultralytics==8.3.203
+lap>=0.5.12,<1
+trackeval==1.0.0
