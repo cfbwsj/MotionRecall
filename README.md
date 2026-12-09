@@ -6,7 +6,7 @@
 
 项目从可复现的行人跟踪基线起步，后续将把跟踪失效的片段送入离线分析流程。例如，可以检索“相似着装的舞者交叉后互换 ID”，定位到原视频的具体帧，再用同一片段比较算法修改前后的轨迹。这些经过复核的片段将组成回归样本集。
 
-**当前进度为第 1 周进行中，完整里程碑 0/6。** 仓库已支持 DanceTrack 序列检查、YOLO 行人检测、ByteTrack / BoT-SORT 跟踪及 TrackEval 评测。两种跟踪器均已在两帧重复图像上跑通推理和评测。完整验证集的基线成绩、多模态模块及消融结果仍待完成。
+**当前已接入 CLIP-ReID。** DanceTrack 跟踪实验可切换 ByteTrack、BoT-SORT 或带外观关联的 BoT-SORT。三种方法可以逐帧回放同一份 YOLO 检测结果，并分别输出轨迹、身份指标和关联耗时。
 
 ## 系统架构
 
@@ -20,8 +20,10 @@ flowchart TD
     Tracks --> Eval["TrackEval 评测"]
     GT["身份与边框标注"] --> Eval
 
-    Det -.-> ReID["行人裁剪与 CLIP-ReID 外观编码"]
-    ReID -.-> Assoc["运动预测、遮挡感知关联与时序记忆库"]
+    Det --> ReID["行人裁剪与 CLIP-ReID 外观编码"]
+    ReID --> Fixed["BoT-SORT 固定权重外观关联"]
+    Fixed --> Tracks
+    Fixed -.-> Assoc["遮挡感知关联与时序记忆库"]
     Assoc -.-> Tracks
 
     Tracks -.-> Events["定位困难片段"]
@@ -32,6 +34,10 @@ flowchart TD
 ```
 
 **逐帧跟踪。** 当前按数字帧号读取图像，同一序列内延续跟踪状态，切换序列时重新初始化。两种基线共用 YOLO 权重、行人类别和检测置信度阈值。BoT-SORT 使用当前依赖版本自带的配置，默认关闭 ReID，便于后续单独测量引入外观特征的收益。
+
+**固定权重外观关联。** `botsort-clipreid` 按检测框裁剪行人，用在 Market-1501 上训练的 CLIP-ReID ViT-B/16 批量编码。输入为 256×128（高×宽）的 RGB 图像，拼接最终的 CLS 特征与投影后得到 1,280 维向量，再做 L2 归一化。轨迹采用 BoT-SORT 原有的指数平滑外观特征。
+
+在高置信度匹配及未确认轨迹匹配中，当预测框与检测框的 IoU 不低于 0.5 且双方具有有效特征时，关联代价为 `(1 − w) × 几何代价 + w × (1 − 余弦相似度) / 2`。几何代价沿用 BoT-SORT 的 IoU 与检测置信度融合结果，默认 `w = 0.5`。其余候选沿用几何代价，低置信度的第二轮匹配沿用 IoU。
 
 **遮挡后的身份恢复。** 计划在候选匹配阶段先用运动预测限定搜索范围，再结合检测框重叠程度、检测置信度和裁剪质量调整运动与外观的权重。每条轨迹只保留有限个高质量历史特征，避免遮挡时把另一个人的外观写入记忆库。目标重新出现时，可与遮挡前的多个观测进行匹配。
 
@@ -45,7 +51,7 @@ flowchart TD
 | Ultralytics YOLO11n | 逐帧输出行人框和置信度，默认权重为 `yolo11n.pt` | 已接入 |
 | ByteTrack、BoT-SORT、lap | 用两种关联策略生成轨迹，lap 用于求解候选轨迹与检测框的线性分配 | 已接入 |
 | TrackEval | 对齐预测轨迹与真值，计算 HOTA、CLEAR 和 Identity 系列指标 | 已接入 |
-| CLIP-ReID | 从行人裁剪中提取用于身份匹配的外观特征 | 第 2 周计划 |
+| CLIP-ReID、OpenCLIP | 使用 OpenCLIP 的 ViT-B/16 加载论文作者的行人权重，提取身份特征并计算匹配代价 | 已接入 |
 | Qwen-VL | 描述困难片段中可观察到的遮挡、交叉和外观干扰，辅助人工分析 | 第 4 周计划 |
 | CLIP、FAISS | 为场景关键帧建立向量索引，支持文本查询和相似片段检索 | 第 4 周计划 |
 
@@ -81,14 +87,37 @@ python -m motionrecall eval data/DanceTrack/val --tracker botsort
 | `runs/val/<tracker>/data/<序列名>.txt` | 每行对应一帧中的一个已分配 ID 的目标，依次写入帧号、轨迹 ID、左上角坐标、宽、高、置信度和三个占位值 |
 | `runs/val/<tracker>/pedestrian_summary.txt` | 行人类别的汇总指标。HOTA 衡量检测与关联的综合表现，IDF1 衡量身份保持质量，IDSW 统计身份切换次数 |
 | `runs/val/<tracker>/pedestrian_detailed.csv` | 逐序列的详细指标，可用于查找身份切换集中的序列 |
+| `runs/val/<tracker>/timing.csv` | 逐序列帧数和跟踪器更新时间（秒），包含相机运动补偿和启用的外观编码 |
+
+### 复现共享检测的三组对照
+
+将作者发布的 Market-1501 **ViT-CLIP-ReID**（步长 16）权重保存为 `data/clipreid_market1501.pth`。加载器按原模型的视觉层名称和形状校验权重。以下命令使用首张 CUDA 显卡，CPU 环境可将 `--device 0` 改为 `--device cpu`。[作者权重](https://drive.google.com/file/d/1GnyAVeNOg3Yug1KBBWMKKbT2x43O5Ch7/view) · [官方配置](https://github.com/Syliz517/CLIP-ReID/blob/master/configs/person/vit_clipreid.yml)
+
+```shell
+python -m pip install -r requirements-reid.txt
+python -m motionrecall detect data/DanceTrack/val --device 0 --batch-size 8 --output runs/week2/detections
+
+python -m motionrecall track data/DanceTrack/val --tracker bytetrack --detections runs/week2/detections --output runs/week2
+python -m motionrecall track data/DanceTrack/val --tracker botsort --detections runs/week2/detections --output runs/week2
+python -m motionrecall track data/DanceTrack/val --tracker botsort-clipreid --reid-weights data/clipreid_market1501.pth --device 0 --detections runs/week2/detections --output runs/week2
+
+python -m motionrecall eval data/DanceTrack/val --tracker bytetrack --output runs/week2
+python -m motionrecall eval data/DanceTrack/val --tracker botsort --output runs/week2
+python -m motionrecall eval data/DanceTrack/val --tracker botsort-clipreid --output runs/week2
+```
+
+`detect` 将每个序列的边框、置信度、类别与帧偏移写入 `runs/week2/detections/val/<序列名>.npz`。更换图像或检测器权重后需重新生成缓存。单独跟踪时可省略 `--detections` 在线运行 YOLO。`--reid-batch-size` 控制每批行人裁剪数（默认 16），`--appearance-weight` 控制固定外观权重（0 到 1）。
 
 ## 代码结构
 
 | 模块 | 入口与职责 |
 | --- | --- |
-| [motionrecall/\_\_main\_\_.py](motionrecall/__main__.py) | 解析 `inspect`、`track` 和 `eval` 命令，按数据划分和跟踪器组织输出 |
+| [motionrecall/\_\_main\_\_.py](motionrecall/__main__.py) | 提供 `inspect`、`detect`、`track` 和 `eval` 命令 |
 | [motionrecall/dataset.py](motionrecall/dataset.py) | 枚举序列，检查帧号连续性，并在有 `seqinfo.ini` 时核对帧数 |
 | [motionrecall/baseline.py](motionrecall/baseline.py) | 调用检测器与跟踪器，将结果写为 MOTChallenge 十列格式 |
+| [motionrecall/detections.py](motionrecall/detections.py) | 批量检测，按原始帧顺序缓存与回放检测框 |
+| [motionrecall/reid.py](motionrecall/reid.py) | 加载行人权重，裁剪检测框并提取归一化描述子 |
+| [motionrecall/association.py](motionrecall/association.py) | 创建三种跟踪器，在 BoT-SORT 候选匹配中融合外观代价 |
 | [motionrecall/evaluation.py](motionrecall/evaluation.py) | 配置 DanceTrack 的真值与预测路径，调用 TrackEval 生成报告 |
 
 ## 六周实施计划

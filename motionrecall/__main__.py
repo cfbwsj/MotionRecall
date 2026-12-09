@@ -1,37 +1,87 @@
 import argparse
+import csv
 from pathlib import Path
 
-from .baseline import track
 from .dataset import read_split
 from .evaluation import evaluate
+from .files import atomic_open
+
+
+def positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be positive")
+    return number
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="MotionRecall · DanceTrack baseline")
+    parser = argparse.ArgumentParser(description="MotionRecall · DanceTrack tracking experiments")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("inspect", "track", "eval"):
-        command = commands.add_parser(name)
+    inspect = commands.add_parser("inspect", help="check frame order and sequence length")
+    detect = commands.add_parser("detect", help="save shared YOLO detections")
+    tracking = commands.add_parser("track", help="write MOT trajectories")
+    evaluation = commands.add_parser("eval", help="evaluate trajectories with TrackEval")
+    for command in (inspect, detect, tracking, evaluation):
         command.add_argument("split", type=Path, help="DanceTrack split directory")
-        if name != "inspect":
-            command.add_argument("--tracker", choices=("bytetrack", "botsort"), default="bytetrack")
-            command.add_argument("--output", type=Path, default=Path("runs"))
-        if name == "track":
-            command.add_argument("--weights", default="yolo11n.pt")
-            command.add_argument("--device", default="cpu", help="cpu or CUDA device index")
+    for command in (tracking, evaluation):
+        command.add_argument("--tracker", choices=("bytetrack", "botsort", "botsort-clipreid"),
+                             default="bytetrack")
+        command.add_argument("--output", type=Path, default=Path("runs"))
+    for command in (detect, tracking):
+        command.add_argument("--weights", default="yolo11n.pt")
+        command.add_argument("--device", default="cpu", help="cpu or CUDA device index")
+    detect.add_argument("--output", type=Path, default=Path("runs/detections"))
+    detect.add_argument("--batch-size", type=positive, default=1)
+    tracking.add_argument("--detections", type=Path, help="output root from the detect command")
+    tracking.add_argument("--reid-weights", type=Path, help="official CLIP-ReID ViT-B/16 checkpoint")
+    tracking.add_argument("--reid-batch-size", type=positive, help="maximum crops per batch (default 16)")
+    tracking.add_argument("--appearance-weight", type=float, help="cosine cost weight (default 0.5)")
     args = parser.parse_args()
     sequences = read_split(args.split)
     if args.command == "inspect":
         for sequence in sequences:
             print(f"{sequence.name}\t{len(sequence.frames)} frames")
         return
-    output = args.output / args.split.resolve().name
+    split_name = args.split.resolve().name
+    output = args.output / split_name
+    if args.command == "detect":
+        from ultralytics import YOLO
+        from .detections import save_detections
+        model = YOLO(args.weights)
+        for sequence in sequences:
+            path = output / f"{sequence.name}.npz"
+            seconds = save_detections(sequence, model, args.device, args.batch_size, path)
+            print(f"{path} ({seconds:.2f}s)", flush=True)
+        return
     if args.command == "eval":
         evaluate(args.split, sequences, output, args.tracker)
         return
+
+    from .baseline import track
+    extractor = None
+    appearance_weight = 0.5 if args.appearance_weight is None else args.appearance_weight
+    if args.tracker == "botsort-clipreid":
+        if not args.reid_weights or not args.reid_weights.is_file():
+            parser.error("botsort-clipreid needs an existing --reid-weights file")
+        if not 0 <= appearance_weight <= 1:
+            parser.error("--appearance-weight must be in [0, 1]")
+        from .reid import ClipReID
+        extractor = ClipReID(args.reid_weights, args.device, args.reid_batch_size or 16)
+    elif args.reid_weights or args.appearance_weight is not None or args.reid_batch_size:
+        parser.error("ReID options require --tracker botsort-clipreid")
+    track_dir = output / args.tracker
+    timings = []
     for sequence in sequences:
-        path = output / args.tracker / "data" / f"{sequence.name}.txt"
-        track(sequence, args.tracker, args.weights, args.device, path)
-        print(path)
+        path = track_dir / "data" / f"{sequence.name}.txt"
+        cache = args.detections / split_name / f"{sequence.name}.npz" if args.detections else None
+        seconds = track(sequence, args.tracker, args.weights, args.device, path, cache=cache,
+                        extractor=extractor, appearance_weight=appearance_weight)
+        timings.append((sequence.name, len(sequence.frames), f"{seconds:.6f}"))
+        print(f"{path} ({seconds:.2f}s tracker)", flush=True)
+    with atomic_open(track_dir / "timing.csv", "w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("sequence", "frames", "tracker_seconds"))
+        writer.writerows(timings)
 
 
 if __name__ == "__main__":
