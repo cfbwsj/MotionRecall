@@ -7,12 +7,13 @@ from .files import atomic_open
 
 
 def track(sequence: Sequence, tracker: str, weights: str, device: str, output: Path, *,
-          cache: Path | None = None, extractor=None, appearance_weight: float = 0.5) -> float:
+          cache: Path | None = None, extractor=None, appearance_weight: float = 0.5,
+          adaptive: bool = False, memory: bool = False) -> float:
     """Write MOT rows and return tracker update time (excludes detection and frame I/O)."""
     from ultralytics.utils.ops import clip_boxes
     from .association import make_tracker
 
-    associator = make_tracker(tracker, extractor, appearance_weight)
+    associator = make_tracker(tracker, extractor, appearance_weight, adaptive=adaptive, memory=memory)
     if cache is None:
         from ultralytics import YOLO
         frames = predictions(sequence, YOLO(weights), device)

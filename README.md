@@ -6,9 +6,26 @@
 
 项目从可复现的行人跟踪基线起步，后续将把跟踪失效的片段送入离线分析流程。例如，可以检索“相似着装的舞者交叉后互换 ID”，定位到原视频的具体帧，再用同一片段比较算法修改前后的轨迹。这些经过复核的片段将组成回归样本集。
 
-**开发进度 2/6。** 已完成 DanceTrack 完整验证集的两组基线和 CLIP-ReID 对照实验。三种方法逐帧回放同一份 YOLO 检测结果，下一阶段将用遮挡感知权重和时序记忆库改进身份关联。
+**开发进度 3/6。** 已完成 DanceTrack 基线、CLIP-ReID 接入及遮挡感知关联与时序记忆库。第 2 周完成了全验证集对比，第 3 周在指定片段上检查遮挡结束后的身份恢复。
 
-## DanceTrack 验证集结果
+## 第 3 周 · 遮挡结束后的首次匹配
+
+四种配置回放相同的 374 帧，覆盖 `dancetrack0004` 的第 1–100、670–760 帧，以及 `dancetrack0043` 的第 1–183 帧。每个窗口独立建轨，四组共享逐帧检测框和 CLIP-ReID 特征。评测用真值框重叠作为遮挡的近似判据。当一个行人连续至少 3 帧有一半以上面积被另一个真值框覆盖，且前后都有低于该阈值的观测时，计为一次事件。三个窗口共得到 28 次事件。
+
+用 IoU ≥ 0.5 的一对一匹配读取遮挡前最后一帧与结束后第一帧的预测 ID。两帧 ID 相同计为恢复，遮挡前缺匹配的事件单列。表中每行合计 28 次。[逐事件帧号、ID 与记忆写入记录](experiments/dancetrack-occlusions-week3.csv)
+
+| 配置 | 恢复原 ID | 换成其他 ID | 结束后缺匹配 | 遮挡前缺匹配 |
+| --- | ---: | ---: | ---: | ---: |
+| 第 2 周固定权重 | 11 | 7 | 8 | 2 |
+| 仅动态权重 | 15 | 2 | 9 | 2 |
+| 仅时序记忆库 | 15 | 2 | 9 | 2 |
+| 动态权重 + 时序记忆库 | 16 | 1 | 9 | 2 |
+
+在 `dancetrack0004` 中，真值目标 3 从第 682 帧到第 698 帧，固定权重把轨迹 ID 从 2 换成了 3，两项改动同时启用时保持为 2。仍有未恢复的情况。以 `dancetrack0043` 的目标 4 为例，组合配置在第 139 帧匹配到 ID 4，重叠期间向该轨迹写入了 3 条更符合其他行人的特征，第 144 帧缺少匹配。
+
+写入核查沿用遮挡前分配给该行人的轨迹 ID，逐次比较实际入库的检测框与当帧真值框。最高 IoU 至少为 0.5 且比次高值至少高 0.1 时才判定身份。仅记忆库组记录到 27 条同人、5 条异人写入，组合组为 27 条同人、3 条异人写入，两组各有 0 条身份无法判定。这里的恢复次数与写入次数只覆盖上述窗口，全验证集消融列在第 5 周计划中。
+
+## 第 2 周 · DanceTrack 完整验证集
 
 在官方验证集的 25 个序列、25,508 帧上运行 YOLO11n，将 261,777 个行人检测框缓存后分别交给三种跟踪器。检测置信度阈值为 0.1，CLIP-ReID 使用 Market-1501 权重和固定外观权重 0.5。下表采用 TrackEval 的全序列合并结果。[逐序列指标与耗时](experiments/dancetrack-val-week2.csv)
 
@@ -42,8 +59,8 @@ flowchart TD
     Det --> ReID["行人裁剪与 CLIP-ReID 外观编码"]
     ReID --> Fixed["BoT-SORT 固定权重外观关联"]
     Fixed --> Tracks
-    Fixed -.-> Assoc["遮挡感知关联与时序记忆库"]
-    Assoc -.-> Tracks
+    ReID --> Assoc["可选动态权重与轨迹记忆库"]
+    Assoc --> Tracks
 
     Tracks -.-> Events["定位困难片段"]
     GT -.-> Events
@@ -58,7 +75,9 @@ flowchart TD
 
 在高置信度匹配及未确认轨迹匹配中，当预测框与检测框的 IoU 不低于 0.5 且双方具有有效特征时，关联代价为 `(1 − w) × 几何代价 + w × (1 − 余弦相似度) / 2`。几何代价沿用 BoT-SORT 的 IoU 与检测置信度融合结果，默认 `w = 0.5`。其余候选沿用几何代价，低置信度的第二轮匹配沿用 IoU。
 
-**遮挡后的身份恢复。** 计划在候选匹配阶段先用运动预测限定搜索范围，再结合检测框重叠程度、检测置信度和裁剪质量调整运动与外观的权重。每条轨迹只保留有限个高质量历史特征，避免遮挡时把另一个人的外观写入记忆库。目标重新出现时，可与遮挡前的多个观测进行匹配。
+**遮挡感知关联。** 在按置信度分组前，用其他检测框对当前框的最大覆盖面积比例估计遮挡程度。观测质量 `q` 为置信度、未被覆盖比例、裁剪保留面积比例和分辨率系数的乘积。裁剪宽度低于 32 像素或高度低于 64 像素时，分辨率系数按比例下降。启用 `--adaptive` 后，空间门限内每对候选的外观权重为 `w × q × max(0, 历史特征与当前特征的余弦相似度)`。低质量观测更多地依赖运动预测。单独启用动态权重时，历史特征取 BoT-SORT 的指数平滑向量。
+
+**时序记忆库。** 启用 `--memory` 后，每条轨迹最多保存 8 个观测。写入要求有效外观向量、`q ≥ 0.5`，已有历史时还要求与历史代表向量的余弦相似度至少为 0.5。队满后淘汰最早一次合格观测，按各自质量加权求和并归一化得到新的代表向量。暂时失去目标时保留该轨迹的记忆，重新激活时沿用。没有合格历史时使用几何代价。容量与阈值是本次回放固定使用的工程参数。
 
 **离线分析与回归。** 计划用轨迹与真值的逐帧对应关系定位身份切换，在事件前后截取短片段。Qwen-VL 根据关键帧给出场景描述和待复核的失效原因，CLIP 将关键帧与文本查询编码到同一向量空间，FAISS 按相似度召回片段。每条记录保留序列名、帧范围和相关轨迹 ID，使检索结果能回到原视频，也能用于下一版算法的回归评测。
 
@@ -127,6 +146,16 @@ python -m motionrecall eval data/DanceTrack/val --tracker botsort-clipreid --out
 
 `detect` 将每个序列的边框、置信度、类别与帧偏移写入 `runs/week2/detections/val/<序列名>.npz`。更换图像或检测器权重后需重新生成缓存。单独跟踪时可省略 `--detections` 在线运行 YOLO。`--reid-batch-size` 控制每批行人裁剪数（默认 16），`--appearance-weight` 控制固定外观权重（0 到 1）。
 
+### 复现第 3 周
+
+`botsort-clipreid` 支持独立添加 `--adaptive` 和 `--memory`。两个开关均省略时使用第 2 周的固定权重。跟踪和评测使用同一组开关，各组合会写入各自的结果目录。以下命令依次复现上面的片段回放，以及在整个验证集上运行组合配置。
+
+```shell
+python -m experiments.replay_occlusions --device 0 --output runs/week3/occlusions.csv
+python -m motionrecall track data/DanceTrack/val --tracker botsort-clipreid --adaptive --memory --reid-weights data/clipreid_market1501.pth --device 0 --detections runs/week2/detections --output runs/week3
+python -m motionrecall eval data/DanceTrack/val --tracker botsort-clipreid --adaptive --memory --output runs/week3
+```
+
 ## 代码结构
 
 | 模块 | 入口与职责 |
@@ -137,6 +166,7 @@ python -m motionrecall eval data/DanceTrack/val --tracker botsort-clipreid --out
 | [motionrecall/detections.py](motionrecall/detections.py) | 批量检测，按原始帧顺序缓存与回放检测框 |
 | [motionrecall/reid.py](motionrecall/reid.py) | 加载行人权重，裁剪检测框并提取归一化描述子 |
 | [motionrecall/association.py](motionrecall/association.py) | 创建三种跟踪器，在 BoT-SORT 候选匹配中融合外观代价 |
+| [motionrecall/occlusion.py](motionrecall/occlusion.py) | 估计可见性和裁剪质量，管理轨迹的历史样本 |
 | [motionrecall/evaluation.py](motionrecall/evaluation.py) | 配置 DanceTrack 的真值与预测路径，调用 TrackEval 生成报告 |
 
 ## 六周实施计划
@@ -150,10 +180,9 @@ python -m motionrecall eval data/DanceTrack/val --tracker botsort-clipreid --out
 - 已实现批量外观编码和固定权重关联。在同一行人裁剪上与作者的 CPU 参考实现核对，1,280 维归一化向量的最大逐元素绝对误差为 4.3×10⁻⁸。
 - 已对照完整验证集的身份指标与跟踪耗时，并核查了同一序列中保持原 ID 和发生额外切换的片段。
 
-### 第 3 周 · 实现遮挡感知关联和时序记忆库
+### 第 3 周 · 实现遮挡感知关联和时序记忆库（已完成）
 
-- 用检测框重叠程度估计可见性，结合置信度、裁剪质量和历史特征一致性动态计算关联权重。为每条轨迹设计记忆容量、特征写入和淘汰规则。
-- 为动态权重和记忆库分别提供实验开关。回放同一组遮挡片段，检查目标重新出现后的第一次匹配是否找回原 ID，并排查遮挡期间写入的错误外观特征。
+- 已实现两个独立开关，并在相同检测框和外观向量上回放四种组合，记录重叠结束后第一帧的身份与遮挡期间的写入情况。
 
 ### 第 4 周 · 挖掘与检索困难片段
 

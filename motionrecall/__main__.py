@@ -27,6 +27,8 @@ def main() -> None:
         command.add_argument("--tracker", choices=("bytetrack", "botsort", "botsort-clipreid"),
                              default="bytetrack")
         command.add_argument("--output", type=Path, default=Path("runs"))
+        command.add_argument("--adaptive", action="store_true", help="use quality-dependent appearance weights")
+        command.add_argument("--memory", action="store_true", help="use a filtered per-track feature bank")
     for command in (detect, tracking):
         command.add_argument("--weights", default="yolo11n.pt")
         command.add_argument("--device", default="cpu", help="cpu or CUDA device index")
@@ -37,6 +39,10 @@ def main() -> None:
     tracking.add_argument("--reid-batch-size", type=positive, help="maximum crops per batch (default 16)")
     tracking.add_argument("--appearance-weight", type=float, help="cosine cost weight (default 0.5)")
     args = parser.parse_args()
+    if args.command in ("track", "eval"):
+        if (args.adaptive or args.memory) and args.tracker != "botsort-clipreid":
+            parser.error("--adaptive and --memory require --tracker botsort-clipreid")
+        variant = args.tracker + ("-adaptive" if args.adaptive else "") + ("-memory" if args.memory else "")
     sequences = read_split(args.split)
     if args.command == "inspect":
         for sequence in sequences:
@@ -54,7 +60,7 @@ def main() -> None:
             print(f"{path} ({seconds:.2f}s)", flush=True)
         return
     if args.command == "eval":
-        evaluate(args.split, sequences, output, args.tracker)
+        evaluate(args.split, sequences, output, variant)
         return
 
     from .baseline import track
@@ -69,13 +75,14 @@ def main() -> None:
         extractor = ClipReID(args.reid_weights, args.device, args.reid_batch_size or 16)
     elif args.reid_weights or args.appearance_weight is not None or args.reid_batch_size:
         parser.error("ReID options require --tracker botsort-clipreid")
-    track_dir = output / args.tracker
+    track_dir = output / variant
     timings = []
     for sequence in sequences:
         path = track_dir / "data" / f"{sequence.name}.txt"
         cache = args.detections / split_name / f"{sequence.name}.npz" if args.detections else None
         seconds = track(sequence, args.tracker, args.weights, args.device, path, cache=cache,
-                        extractor=extractor, appearance_weight=appearance_weight)
+                        extractor=extractor, appearance_weight=appearance_weight,
+                        adaptive=args.adaptive, memory=args.memory)
         timings.append((sequence.name, len(sequence.frames), f"{seconds:.6f}"))
         print(f"{path} ({seconds:.2f}s tracker)", flush=True)
     with atomic_open(track_dir / "timing.csv", "w", encoding="utf-8", newline="") as stream:
