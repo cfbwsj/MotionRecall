@@ -2,6 +2,7 @@ import argparse
 import csv
 from pathlib import Path
 
+from . import cases
 from .dataset import read_split
 from .evaluation import evaluate
 from .files import atomic_open
@@ -17,6 +18,7 @@ def positive(value: str) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description="MotionRecall · DanceTrack tracking experiments")
     commands = parser.add_subparsers(dest="command", required=True)
+    cases.add_commands(commands, positive)
     inspect = commands.add_parser("inspect", help="check frame order and sequence length")
     detect = commands.add_parser("detect", help="save shared YOLO detections")
     tracking = commands.add_parser("track", help="write MOT trajectories")
@@ -39,6 +41,9 @@ def main() -> None:
     tracking.add_argument("--reid-batch-size", type=positive, help="maximum crops per batch (default 16)")
     tracking.add_argument("--appearance-weight", type=float, help="cosine cost weight (default 0.5)")
     args = parser.parse_args()
+    if args.command == "cases":
+        cases.run(args)
+        return
     if args.command in ("track", "eval"):
         if (args.adaptive or args.memory) and args.tracker != "botsort-clipreid":
             parser.error("--adaptive and --memory require --tracker botsort-clipreid")

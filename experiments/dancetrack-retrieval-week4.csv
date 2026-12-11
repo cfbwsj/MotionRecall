@@ -1,0 +1,11 @@
+query,rank,case_id,sequence,start,event_frame,end,cosine,relevant,max_target_coverage,crossing_partner_gt_ids,same_partner_meets_both
+多人交叉且遮挡严重,1,dancetrack0004-18-id_switch-1,dancetrack0004,9,18,26,0.414996,0,0.6096,,
+多人交叉且遮挡严重,2,dancetrack0005-34-id_switch-0,dancetrack0005,25,34,42,0.402861,0,0.5071,,
+多人交叉且遮挡严重,3,dancetrack0004-1043-id_switch-2,dancetrack0004,1034,1043,1051,0.400751,0,0.5279,,
+多人交叉且遮挡严重,4,dancetrack0005-1199-id_switch-1,dancetrack0005,1190,1199,1203,0.398885,0,0.4452,,
+多人交叉且遮挡严重,5,dancetrack0004-420-id_switch-0,dancetrack0004,409,420,428,0.396897,1,0.8861,3,3
+户外树下穿白裙挥红绸的舞者,1,dancetrack0043-13-id_switch-0,dancetrack0043,3,13,21,0.480507,1,,,
+户外树下穿白裙挥红绸的舞者,2,dancetrack0043-90-id_switch-4,dancetrack0043,74,90,98,0.453500,1,,,
+户外树下穿白裙挥红绸的舞者,3,dancetrack0043-178-id_switch-7,dancetrack0043,169,178,183,0.435485,1,,,
+户外树下穿白裙挥红绸的舞者,4,dancetrack0019-24-id_switch-2,dancetrack0019,13,24,32,0.355525,0,,,
+户外树下穿白裙挥红绸的舞者,5,dancetrack0019-1529-id_switch-1,dancetrack0019,1520,1529,1537,0.343314,0,,,

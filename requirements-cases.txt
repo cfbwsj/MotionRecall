@@ -1,0 +1,7 @@
+# Install alongside requirements.txt or requirements-reid.txt for the tracking CLI.
+transformers==4.40.2
+faiss-cpu==1.8.0.post1
+torch>=2.0
+Pillow>=10
+scipy>=1.10
+requests>=2.28

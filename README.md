@@ -4,9 +4,24 @@
 
 两名穿着相似的舞者交叉后，检测器可能依然能框出两个人，跟踪器却把他们的 ID 对调了。MotionRecall 研究如何利用行人之前的位置、运动方向和可靠的外观特征，把遮挡后重新出现的检测框接回原轨迹。
 
-项目从可复现的行人跟踪基线起步，后续将把跟踪失效的片段送入离线分析流程。例如，可以检索“相似着装的舞者交叉后互换 ID”，定位到原视频的具体帧，再用同一片段比较算法修改前后的轨迹。这些经过复核的片段将组成回归样本集。
+MotionRecall 把跟踪结果和原始画面连起来。从逐帧轨迹中找到身份切换或可疑中断后，可以检索“多人交叉且遮挡严重”，跳回原序列查看切换前后的 ID 和关键帧，并记录是否认可模型提出的原因。
 
-**开发进度 3/6。** 已完成 DanceTrack 基线、CLIP-ReID 接入及遮挡感知关联与时序记忆库。第 2 周完成了全验证集对比，第 3 周在指定片段上检查遮挡结束后的身份恢复。
+**开发进度 4/6。** 已完成 DanceTrack 跟踪基线、CLIP-ReID 对照、遮挡感知关联和时序记忆库，以及困难片段的离线挖掘、描述与中文检索。第 5 周将比较全验证集消融结果并适配 MOT17。
+
+## 第 4 周 · 从身份切换检索回原画面
+
+对第 2 周 BoT-SORT + CLIP-ReID 的轨迹运行 `cases mine`，从 DanceTrack 验证集提取到 **5,284 次身份切换**。25 个序列的事件数分别与 TrackEval 的 IDSW 列一致。关闭标注后，`dancetrack0043` 的 183 帧产生了 64 次轨迹框重叠和 47 次中断后重现，这 111 条记录保留为待查线索。
+
+从 `dancetrack0004/0005/0019/0043` 各按时间顺序等距选取 3 个切换事件，共 12 个片段。Qwen2-VL 读取带目标框和帧号的关键帧拼图，给出描述和候选原因。检索使用原始关键帧的 Chinese-CLIP 图像特征，每个片段在 FAISS 索引中占一行。两条查询的前五项均能定位到原始序列、事件帧和片段起止帧。[模型输出与复核记录](experiments/dancetrack-qwen-week4.csv) · [逐条检索结果](experiments/dancetrack-retrieval-week4.csv)
+
+| 中文查询 | 前五项中相关 | 核查方法 |
+| --- | ---: | --- |
+| 多人交叉且遮挡严重 | 1/5 | 对事件目标和同一名舞伴，要求片段内两框中心的左右次序发生交换，且对方框至少一次覆盖目标框面积的 50%。命中的是 `dancetrack0004` 第 409–428 帧 |
+| 户外树下穿白裙挥红绸的舞者 | 3/5 | 查看关键帧确认户外树木、白裙和红绸。样本库中符合条件的三个片段均来自 `dancetrack0043`，排在第 1–3 位 |
+
+这些数值描述这 12 个片段上的检索表现。第一条查询排名最高的片段确实有舞者重叠，但目标与舞伴在窗口内没有左右换位。当前索引对关键帧向量取均值，帧顺序相反时仍会得到同一向量。
+
+Qwen 在 12 条样本中有 11 条给出“相似外观”，1 条给出“姿态变化”。逐条回看关键帧后，8 条的可见因素得到支持，4 条的归因仍有疑问。例如在 `dancetrack0004` 第 420 帧，另一舞者的框覆盖了目标框约 89%，模型只提到姿态变化。复核列评价画面是否支持标签。要判断某一因素是否导致 ID 切换，还需对照跟踪器的关联过程。
 
 ## 第 3 周 · 遮挡结束后的首次匹配
 
@@ -62,10 +77,12 @@ flowchart TD
     ReID --> Assoc["可选动态权重与轨迹记忆库"]
     Assoc --> Tracks
 
-    Tracks -.-> Events["定位困难片段"]
-    GT -.-> Events
-    Events -.-> Search["Qwen-VL 描述与 CLIP / FAISS 检索"]
-    Search -.-> Cases["人工复核与回归样本集"]
+    Tracks --> Events["定位切换 / 轨迹重叠 / 中断"]
+    GT --> Events
+    Events --> VLM["带框关键帧 → Qwen2-VL 描述与原因标签"]
+    Events --> Search["原始关键帧 → Chinese-CLIP / FAISS 中文检索"]
+    VLM --> Cases["片段复核记录"]
+    Search --> Cases
     Cases -.-> Eval
 ```
 
@@ -79,7 +96,9 @@ flowchart TD
 
 **时序记忆库。** 启用 `--memory` 后，每条轨迹最多保存 8 个观测。写入要求有效外观向量、`q ≥ 0.5`，已有历史时还要求与历史代表向量的余弦相似度至少为 0.5。队满后淘汰最早一次合格观测，按各自质量加权求和并归一化得到新的代表向量。暂时失去目标时保留该轨迹的记忆，重新激活时沿用。没有合格历史时使用几何代价。容量与阈值是本次回放固定使用的工程参数。
 
-**离线分析与回归。** 计划用轨迹与真值的逐帧对应关系定位身份切换，在事件前后截取短片段。Qwen-VL 根据关键帧给出场景描述和待复核的失效原因，CLIP 将关键帧与文本查询编码到同一向量空间，FAISS 按相似度召回片段。每条记录保留序列名、帧范围和相关轨迹 ID，使检索结果能回到原视频，也能用于下一版算法的回归评测。
+**困难片段挖掘。** 有标注时，对有效行人框和预测框做一对一分配。IoU 门限为 0.5，采用 CLEAR 的连续匹配优先规则。同一真值行人的新预测 ID 与上次匹配不同，就记录切换前后的 ID 和帧号。无标注时，记录同一轨迹缺失至少两帧后重现，以及两条预测轨迹的 IoU 达到 0.4 的重叠段起点。默认在事件两侧各保留 8 帧上下文，边界截在序列内。
+
+**描述、检索与复核。** 从片段开始、上次观测、事件发生、片段结束四个位置取帧并去重。Qwen 用带框拼图分析可能的遮挡、相似衣着、姿态变化、模糊或出画，可标记依据不足。Chinese-CLIP 在原图上编码，逐帧归一化后求均值并再次归一化。FAISS `IndexFlatIP` 按中文查询与片段向量的余弦相似度排序。每条结果保留相对图片路径和轨迹 ID，模型意见和复核意见分别写盘。
 
 ## 技术栈
 
@@ -90,8 +109,8 @@ flowchart TD
 | ByteTrack、BoT-SORT、lap | 用两种关联策略生成轨迹，lap 用于求解候选轨迹与检测框的线性分配 | 已接入 |
 | TrackEval | 对齐预测轨迹与真值，计算 HOTA、CLEAR 和 Identity 系列指标 | 已接入 |
 | CLIP-ReID、OpenCLIP | 使用 OpenCLIP 的 ViT-B/16 加载论文作者的行人权重，提取身份特征并计算匹配代价 | 已接入 |
-| Qwen-VL | 描述困难片段中可观察到的遮挡、交叉和外观干扰，辅助人工分析 | 第 4 周计划 |
-| CLIP、FAISS | 为场景关键帧建立向量索引，支持文本查询和相似片段检索 | 第 4 周计划 |
+| Qwen2-VL、llama.cpp | 本地多模态服务接收关键帧拼图，输出场景描述及候选原因标签 | 已接入，实测 2B Instruct 量化模型 |
+| Chinese-CLIP、Transformers、FAISS CPU | 使用同一图文模型编码关键帧和中文查询，进行精确余弦检索 | 已接入，实测 ViT-B/16 |
 
 当前基线的依赖版本见 [requirements.txt](requirements.txt)。
 
@@ -156,11 +175,44 @@ python -m motionrecall track data/DanceTrack/val --tracker botsort-clipreid --ad
 python -m motionrecall eval data/DanceTrack/val --tracker botsort-clipreid --adaptive --memory --output runs/week3
 ```
 
+### 复现第 4 周
+
+先生成第 2 周的轨迹。以下命令在仓库根目录执行，`--per-sequence 3` 从每个序列的事件列表等距取样。省略它和所有 `--sequence` 即可生成全量清单。分析时分别为不同跟踪方法指定输出目录，保留各自的预测 ID。
+
+```shell
+python -m pip install -r requirements-cases.txt
+python -m motionrecall cases mine data/DanceTrack/val runs/week2/val/botsort-clipreid/data --labels required --sequence dancetrack0004 --sequence dancetrack0005 --sequence dancetrack0019 --sequence dancetrack0043 --per-sequence 3 --output runs/week4/sample.jsonl
+python -m motionrecall cases mine data/DanceTrack/val runs/week2/val/botsort-clipreid/data --labels off --sequence dancetrack0043 --output runs/week4/unlabelled.jsonl
+```
+
+**生成描述并复核。** 安装带多模态支持的 `llama-server` 后，下载模型和视觉投影权重，在终端启动本机服务。实验使用 llama.cpp b13171，文本权重 Q4_K_M，视觉投影 Q8_0。[llama.cpp 发行版](https://github.com/ggml-org/llama.cpp/releases/tag/b13171) · [Qwen2-VL 模型文件](https://huggingface.co/ggml-org/Qwen2-VL-2B-Instruct-GGUF/tree/main)
+
+```shell
+huggingface-cli download ggml-org/Qwen2-VL-2B-Instruct-GGUF Qwen2-VL-2B-Instruct-Q4_K_M.gguf mmproj-Qwen2-VL-2B-Instruct-Q8_0.gguf --local-dir data/week4
+llama-server -m data/week4/Qwen2-VL-2B-Instruct-Q4_K_M.gguf --mmproj data/week4/mmproj-Qwen2-VL-2B-Instruct-Q8_0.gguf --alias qwen2-vl --host 127.0.0.1 --port 8080 -c 4096 -np 1
+```
+
+在另一终端运行下面的命令。每个片段写入独立 JSON。可以用 `--case-id` 重跑单个片段。`review` 保存复核结论和理由。检查时将描述、标签与原帧对照，身份切换本身可通过清单中的 `gt_id`、`track_ids`、`before` 和 `frame` 核查。
+
+```shell
+python -m motionrecall cases describe runs/week4/sample.jsonl data/DanceTrack/val --output runs/week4/qwen
+python -m motionrecall cases review runs/week4/sample.jsonl dancetrack0004-18-id_switch-1 confirmed --note "目标俯身时与同穿白色短装的队员重叠，画面支持相似着装标签" --output runs/week4/reviews
+```
+
+**建立索引并运行中文查询。** 下载 OFA-Sys 的中文图文模型。在同一台机器上可为 `index` 和 `search` 追加 `--device cuda:0`。索引文件同时保存 FAISS 数据、片段映射和模型指纹，查询端会检查编码器是否匹配。检索和 Qwen 分析可以独立运行。[Chinese-CLIP 权重及词表](https://huggingface.co/OFA-Sys/chinese-clip-vit-base-patch16/tree/36e679e65c2a2fead755ae21162091293ad37834)
+
+```shell
+huggingface-cli download OFA-Sys/chinese-clip-vit-base-patch16 config.json preprocessor_config.json vocab.txt pytorch_model.bin --revision 36e679e65c2a2fead755ae21162091293ad37834 --local-dir data/week4/chinese-clip
+python -m motionrecall cases index runs/week4/sample.jsonl data/DanceTrack/val --model-dir data/week4/chinese-clip --output runs/week4/search.npz
+python -m motionrecall cases search runs/week4/search.npz "多人交叉且遮挡严重" --model-dir data/week4/chinese-clip --top-k 5
+python -m motionrecall cases search runs/week4/search.npz "户外树下穿白裙挥红绸的舞者" --model-dir data/week4/chinese-clip --top-k 5
+```
+
 ## 代码结构
 
 | 模块 | 入口与职责 |
 | --- | --- |
-| [motionrecall/\_\_main\_\_.py](motionrecall/__main__.py) | 提供 `inspect`、`detect`、`track` 和 `eval` 命令 |
+| [motionrecall/\_\_main\_\_.py](motionrecall/__main__.py) | 提供 `inspect`、`detect`、`track`、`eval` 和 `cases` 命令 |
 | [motionrecall/dataset.py](motionrecall/dataset.py) | 枚举序列，检查帧号连续性，并在有 `seqinfo.ini` 时核对帧数 |
 | [motionrecall/baseline.py](motionrecall/baseline.py) | 调用检测器与跟踪器，将结果写为 MOTChallenge 十列格式 |
 | [motionrecall/detections.py](motionrecall/detections.py) | 批量检测，按原始帧顺序缓存与回放检测框 |
@@ -168,6 +220,10 @@ python -m motionrecall eval data/DanceTrack/val --tracker botsort-clipreid --ada
 | [motionrecall/association.py](motionrecall/association.py) | 创建三种跟踪器，在 BoT-SORT 候选匹配中融合外观代价 |
 | [motionrecall/occlusion.py](motionrecall/occlusion.py) | 估计可见性和裁剪质量，管理轨迹的历史样本 |
 | [motionrecall/evaluation.py](motionrecall/evaluation.py) | 配置 DanceTrack 的真值与预测路径，调用 TrackEval 生成报告 |
+| [motionrecall/mining.py](motionrecall/mining.py) | 对齐真值与预测，定位身份切换，并按轨迹缺帧与重叠提取无标注线索 |
+| [motionrecall/cases.py](motionrecall/cases.py) | 管理事件清单、模型输出和复核记录，提供五个离线子命令 |
+| [motionrecall/case_analysis.py](motionrecall/case_analysis.py) | 绘制事件拼图，请求 Qwen-VL 并校验描述与原因标签 |
+| [motionrecall/case_search.py](motionrecall/case_search.py) | 用 Chinese-CLIP 编码整帧和文本，构建 FAISS 索引并返回带原帧位置的结果 |
 
 ## 六周实施计划
 
@@ -184,10 +240,10 @@ python -m motionrecall eval data/DanceTrack/val --tracker botsort-clipreid --ada
 
 - 已实现两个独立开关，并在相同检测框和外观向量上回放四种组合，记录重叠结束后第一帧的身份与遮挡期间的写入情况。
 
-### 第 4 周 · 挖掘与检索困难片段
+### 第 4 周 · 挖掘与检索困难片段（已完成）
 
-- 从有标注的序列提取身份切换事件，对无标注序列用轨迹中断、目标交叉等信号筛选疑似片段。用 Qwen-VL 为候选片段生成描述与原因标签，记录复核结果。
-- 建立 CLIP 关键帧特征的 FAISS 索引。以“多人交叉且遮挡严重”等查询评估前 5 条结果的相关性，并验证能否定位到原序列和起止帧。
+- 已实现有标注和无标注两条挖掘路径，逐序列核对 IDSW，并用 Qwen2-VL 分析抽样片段。
+- 已建立关键帧索引，核查两条中文查询各自前五项的相关性，保留原序列帧号、模型判断及复核记录。
 
 ### 第 5 周 · 消融实验、跨数据集验证与速度优化
 
