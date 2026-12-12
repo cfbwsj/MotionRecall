@@ -6,7 +6,56 @@
 
 MotionRecall 把跟踪结果和原始画面连起来。从逐帧轨迹中找到身份切换或可疑中断后，可以检索“多人交叉且遮挡严重”，跳回原序列查看切换前后的 ID 和关键帧，并记录是否认可模型提出的原因。
 
-**开发进度 4/6。** 已完成 DanceTrack 跟踪基线、CLIP-ReID 对照、遮挡感知关联和时序记忆库，以及困难片段的离线挖掘、描述与中文检索。第 5 周将比较全验证集消融结果并适配 MOT17。
+**开发进度 5/6。** 已完成 DanceTrack 全验证集四组消融、MOT17 两条序列的留出验证，以及基于 Qwen2-VL 和 Chinese-CLIP 的困难片段分析与检索。第 6 周将制作轨迹回放界面、实验报告和演示视频。
+
+## 第 5 周 · 四组消融和跨数据集验证
+
+四组使用同一份 YOLO11n 检测、Market-1501 CLIP-ReID 特征和相机运动估计。以第 2 周固定权重的 `botsort-clipreid` 为对照，保持外观权重上限 0.5 和所有跟踪阈值一致。各项变化均由未四舍五入的指标计算。HOTA、IDF1 的差值单位是百分点，IDSW 的变化率以同组固定权重的切换次数为分母，基线为零时留空。
+
+### DanceTrack 完整验证集
+
+在 25 个序列、25,508 帧上，固定权重组输出的 193,351 条轨迹记录逐文件复现了第 2 周结果。仅启用时序记忆库的配置在四组中表现最好，24 个序列的 IDF1 上升。唯一回落的 `dancetrack0026` 上，IDF1 下降了 0.15 个百分点。[两个数据集的逐序列、分场景及汇总指标](experiments/ablation-week5.csv)
+
+| 配置 | HOTA ↑ | IDF1 ↑ | IDSW ↓ | Δ HOTA | Δ IDF1 | IDSW 变化 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 固定权重 | 29.43 | 26.99 | 5,284 | — | — | — |
+| 仅动态权重 | 30.44 | 28.55 | 4,358 | +1.00 | +1.56 | −17.52% |
+| 仅记忆库 | **33.43** | **33.77** | **3,733** | +4.00 | +6.78 | −29.35% |
+| 动态权重 + 记忆库 | 32.54 | 31.60 | 3,866 | +3.11 | +4.61 | −26.84% |
+
+以第 2 周原始 BoT-SORT 为另一参照，CLIP-ReID 加记忆库的 HOTA 提高 3.05 个百分点，IDF1 提高 5.05 个百分点，IDSW 从 4,189 次降至 3,733 次，减少 10.89%。
+
+下表是仅记忆库组与固定权重组在困难窗口上的差值。每种场景单独选出 64 个窗口，同一窗口可以属于多个场景。各组指标采用窗口内的身份对应关系。[各窗口的帧号、得分与分类](experiments/windows-week5.csv)
+
+| DanceTrack 场景 | 帧数 | Δ HOTA | Δ IDF1 | IDSW 前后对照 |
+| --- | ---: | ---: | ---: | ---: |
+| 遮挡 | 6,424 | +2.73 | +4.18 | 1,648 → 1,136 |
+| 相似外观 | 6,415 | +2.46 | +4.13 | 1,980 → 1,382 |
+| 快速运动 | 6,396 | +2.49 | +4.22 | 1,562 → 1,129 |
+
+### MOT17 留出验证
+
+采用 `MOT17-09-FRCNN` 的 525 帧和 `MOT17-13-FRCNN` 的 750 帧，共 1,275 帧。两条序列均使用 DanceTrack 实验中的模型和参数。TrackEval 按 MOT17 规则处理干扰目标后，保留 16,967 个有效行人标注框。
+
+| 配置 | HOTA ↑ | IDF1 ↑ | IDSW ↓ | Δ HOTA | Δ IDF1 | IDSW 变化 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 固定权重 | 36.13 | 44.32 | 201 | — | — | — |
+| 仅动态权重 | 35.99 | 44.88 | 160 | −0.14 | +0.56 | −20.40% |
+| 仅记忆库 | **36.71** | **45.24** | **115** | +0.58 | +0.93 | −42.79% |
+| 动态权重 + 记忆库 | 36.19 | 45.00 | 121 | +0.06 | +0.68 | −39.80% |
+
+仅记忆库组的汇总指标最好，收益主要来自 `MOT17-09`，该序列的 IDF1 提高了 3.24 个百分点。`MOT17-13` 的切换从 104 次降至 40 次，IDF1 却下降 0.55 个百分点。后者说明切换次数减少时，仍需结合全轨迹身份匹配质量评估效果。
+
+### 在线跟踪速度
+
+在 RTX 3050 Ti Laptop GPU（4 GB）上对 `dancetrack0043` 的 183 帧开启动态权重与记忆库。YOLO11n 逐帧在线检测，`imgsz=640`，CLIP-ReID 输入为 256×128。串行和并行模式各预热 8 帧，再按串行、并行、并行、串行的顺序运行四轮。计时从检测器接收图像到跟踪器返回结果，图像解码与写盘另计。[四轮耗时和轨迹哈希](experiments/profile-week5.csv)
+
+| 模式 | 检测 ms/帧 | 外观编码 ms/帧 | 关联及光流等待 ms/帧 | 合计 ms/帧 | FPS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 串行 | 43.86 | 98.45 | 80.12 | 222.43 | 4.50 |
+| 并行光流 | 37.59 | 85.87 | 7.76 | 131.21 | 7.62 |
+
+串行模式中外观编码耗时最长。并行模式让 CPU 在编码期间同步计算光流，表中“关联及光流等待”只计编码结束后仍需等待的部分和其他跟踪开销。按各模式两轮总帧数除以总耗时计算，该序列吞吐量提高 69.52%。四次逐帧跟踪输出的 SHA-256 一致。两种模式的检测和编码耗时也有波动。
 
 ## 第 4 周 · 从身份切换检索回原画面
 
@@ -38,7 +87,7 @@ Qwen 在 12 条样本中有 11 条给出“相似外观”，1 条给出“姿�
 
 在 `dancetrack0004` 中，真值目标 3 从第 682 帧到第 698 帧，固定权重把轨迹 ID 从 2 换成了 3，两项改动同时启用时保持为 2。仍有未恢复的情况。以 `dancetrack0043` 的目标 4 为例，组合配置在第 139 帧匹配到 ID 4，重叠期间向该轨迹写入了 3 条更符合其他行人的特征，第 144 帧缺少匹配。
 
-写入核查沿用遮挡前分配给该行人的轨迹 ID，逐次比较实际入库的检测框与当帧真值框。最高 IoU 至少为 0.5 且比次高值至少高 0.1 时才判定身份。仅记忆库组记录到 27 条同人、5 条异人写入，组合组为 27 条同人、3 条异人写入，两组各有 0 条身份无法判定。这里的恢复次数与写入次数只覆盖上述窗口，全验证集消融列在第 5 周计划中。
+写入核查沿用遮挡前分配给该行人的轨迹 ID，逐次比较实际入库的检测框与当帧真值框。最高 IoU 至少为 0.5 且比次高值至少高 0.1 时才判定身份。仅记忆库组记录到 27 条同人、5 条异人写入，组合组为 27 条同人、3 条异人写入，两组各有 0 条身份无法判定。这里的恢复次数与写入次数只覆盖上述窗口，完整序列的汇总见第 5 周。
 
 ## 第 2 周 · DanceTrack 完整验证集
 
@@ -65,10 +114,10 @@ Qwen 在 12 条样本中有 11 条给出“相似外观”，1 条给出“姿�
 
 ```mermaid
 flowchart TD
-    Frames["DanceTrack 序列帧"] --> Det["YOLO 行人检测"]
+    Frames["DanceTrack / MOT17 序列帧"] --> Det["YOLO 行人检测"]
     Det --> Base["ByteTrack / BoT-SORT"]
     Base --> Tracks["逐序列 MOT 轨迹文件"]
-    Tracks --> Eval["TrackEval 评测"]
+    Tracks --> Eval["TrackEval 全序列与困难窗口评测"]
     GT["身份与边框标注"] --> Eval
 
     Det --> ReID["行人裁剪与 CLIP-ReID 外观编码"]
@@ -76,6 +125,10 @@ flowchart TD
     Fixed --> Tracks
     ReID --> Assoc["可选动态权重与轨迹记忆库"]
     Assoc --> Tracks
+    Det --> Replay["共享检测、外观特征和相机运动"]
+    ReID --> Replay
+    Replay --> Ablation["固定权重 / 动态权重 / 记忆库 / 组合"]
+    Ablation --> Tracks
 
     Tracks --> Events["定位切换 / 轨迹重叠 / 中断"]
     GT --> Events
@@ -208,6 +261,38 @@ python -m motionrecall cases search runs/week4/search.npz "多人交叉且遮挡
 python -m motionrecall cases search runs/week4/search.npz "户外树下穿白裙挥红绸的舞者" --model-dir data/week4/chinese-clip --top-k 5
 ```
 
+### 复现第 5 周
+
+先按第 2 周的说明准备依赖、行人权重和 DanceTrack 检测缓存。在 `data/yolo11n.pt` 放置同一份检测器权重。从 MOT17 的 `train` 目录取出 `MOT17-09-FRCNN` 和 `MOT17-13-FRCNN`，保留各序列的 `img1`、`gt/gt.txt` 和 `seqinfo.ini`，放在 `data/MOT17/holdout/` 下。这两条序列用于留出验证，每个视频只取一份。目录名中的 FRCNN 是数据集的命名，实验检测框全部来自 YOLO11n，置信度阈值为 0.1。[MOT17 官方数据](https://motchallenge.net/data/MOT17/)
+
+```shell
+python -m motionrecall detect data/MOT17/holdout --weights data/yolo11n.pt --device 0 --batch-size 8 --output runs/week5/detections
+python -m experiments.prepare_ablation data/MOT17/holdout --detections runs/week5/detections --device 0
+python -m experiments.ablation data/MOT17/holdout --benchmark MOT17 --detections runs/week5/detections
+
+python -m experiments.prepare_ablation data/DanceTrack/val --detections runs/week2/detections --device 0
+python -m experiments.ablation data/DanceTrack/val --benchmark DanceTrack --detections runs/week2/detections
+```
+
+`prepare_ablation` 按序列保存特征和稀疏光流估计的仿射变换。输入图像保持一致时，可加 `--resume` 继续生成缓存。程序会核对检测文件、权重的 SHA-256 和帧名。更换图像后需重新生成检测和外观缓存。`ablation` 从头运行四组关联，在 `runs/week5/val` 和 `runs/week5/holdout` 下分别生成轨迹、`ablation.csv` 和 `windows.csv`。每条序列只初始化一次跟踪状态，每组使用独立的 ID 计数。
+
+**困难场景分组。** 按连续 100 帧分窗，末段不足 50 帧时并入上一窗。每个窗口用以下逐帧分数的均值排序。每个数据集对每项分数分别取正分窗口的前四分之一，个数向上取整，允许一窗多标签。
+
+| 分组 | 逐帧分数 |
+| --- | --- |
+| 遮挡 | 一名行人的真值框被另一名行人的框覆盖的最大面积比例 |
+| 相似外观 | 以 IoU ≥ 0.5 将检测与不同真值行人一对一匹配，再取已匹配行人之间最大的 CLIP-ReID 余弦相似度 |
+| 快速运动 | 同一真值行人相邻两帧的中心位移除以当前框高，在全帧取最大值。相机运动也会影响这一分数 |
+
+帧内缺少有效观测时该项记零。分组只使用真值与各配置共享的输入。跟踪时保留跨窗状态，评分时将每个入选窗口视为独立片段，用 TrackEval 合并指标。跨窗切换只计入完整序列评测。MOT17 启用行人预处理，剔除与干扰类别匹配的预测和无效标注。使用常规 `eval` 命令时也需指定 `--benchmark MOT17`。
+
+**并行光流与测速。** 在常规 `track` 命令上添加 `--parallel-motion`，即可让 CPU 稀疏光流和当前帧的 CLIP-ReID 编码并行。关联阶段按帧顺序读取相机运动。下面两条命令分别用于独立复算 MOT17 固定权重组和比较串行、并行耗时。
+
+```shell
+python -m motionrecall eval data/MOT17/holdout --benchmark MOT17 --tracker botsort-clipreid --output runs/week5
+python -m experiments.profile_tracking --device 0 --output runs/week5/profile.csv
+```
+
 ## 代码结构
 
 | 模块 | 入口与职责 |
@@ -219,7 +304,9 @@ python -m motionrecall cases search runs/week4/search.npz "户外树下穿白裙
 | [motionrecall/reid.py](motionrecall/reid.py) | 加载行人权重，裁剪检测框并提取归一化描述子 |
 | [motionrecall/association.py](motionrecall/association.py) | 创建三种跟踪器，在 BoT-SORT 候选匹配中融合外观代价 |
 | [motionrecall/occlusion.py](motionrecall/occlusion.py) | 估计可见性和裁剪质量，管理轨迹的历史样本 |
-| [motionrecall/evaluation.py](motionrecall/evaluation.py) | 配置 DanceTrack 的真值与预测路径，调用 TrackEval 生成报告 |
+| [motionrecall/evaluation.py](motionrecall/evaluation.py) | 配置 DanceTrack 和 MOT17 的真值、预测与预处理，调用 TrackEval |
+| [实验输入准备](experiments/prepare_ablation.py) · [四组消融](experiments/ablation.py) | 复用检测、外观向量和相机运动，生成逐序列及汇总指标 |
+| [困难窗口分组](experiments/scenes.py) · [分段测速](experiments/profile_tracking.py) | 选取遮挡、相似外观和快速运动窗口，核对串行与并行的输出和耗时 |
 | [motionrecall/mining.py](motionrecall/mining.py) | 对齐真值与预测，定位身份切换，并按轨迹缺帧与重叠提取无标注线索 |
 | [motionrecall/cases.py](motionrecall/cases.py) | 管理事件清单、模型输出和复核记录，提供五个离线子命令 |
 | [motionrecall/case_analysis.py](motionrecall/case_analysis.py) | 绘制事件拼图，请求 Qwen-VL 并校验描述与原因标签 |
@@ -245,10 +332,10 @@ python -m motionrecall cases search runs/week4/search.npz "户外树下穿白裙
 - 已实现有标注和无标注两条挖掘路径，逐序列核对 IDSW，并用 Qwen2-VL 分析抽样片段。
 - 已建立关键帧索引，核查两条中文查询各自前五项的相关性，保留原序列帧号、模型判断及复核记录。
 
-### 第 5 周 · 消融实验、跨数据集验证与速度优化
+### 第 5 周 · 消融实验、跨数据集验证与速度优化（已完成）
 
-- 在外观基线上分别启用动态权重、记忆库及两者组合。固定检测设置，分别统计整体及遮挡、相似外观、快速运动等场景的表现。HOTA 和 IDF1 报告相对基线的百分点差，IDSW 报告次数，并在基线次数大于零时计算变化百分比。
-- 适配 MOT17 的标注与评测预处理，在有标注的留出序列上验证，公布序列清单和检测来源。分段计时检测、外观编码和关联，优化耗时最高的环节，并在相同设备和输入尺寸下复测吞吐量。
+- 已在 DanceTrack 验证集与 MOT17 留出序列上对照四组关联策略，分别报告整体、逐序列和三类困难窗口的 HOTA、IDF1、IDSW 及其变化。
+- 已接入 MOT17 评测预处理和并行光流，按相同配置分段计时并核对轨迹输出。
 
 ### 第 6 周 · 可视化与项目交付
 
