@@ -16,15 +16,16 @@ def positive(value: str) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="MotionRecall · DanceTrack tracking experiments")
+    parser = argparse.ArgumentParser(description="MotionRecall · DanceTrack and MOT17 tracking experiments")
     commands = parser.add_subparsers(dest="command", required=True)
     cases.add_commands(commands, positive)
     inspect = commands.add_parser("inspect", help="check frame order and sequence length")
     detect = commands.add_parser("detect", help="save shared YOLO detections")
     tracking = commands.add_parser("track", help="write MOT trajectories")
     evaluation = commands.add_parser("eval", help="evaluate trajectories with TrackEval")
+    evaluation.add_argument("--benchmark", choices=("DanceTrack", "MOT17"), default="DanceTrack")
     for command in (inspect, detect, tracking, evaluation):
-        command.add_argument("split", type=Path, help="DanceTrack split directory")
+        command.add_argument("split", type=Path, help="directory containing sequence folders")
     for command in (tracking, evaluation):
         command.add_argument("--tracker", choices=("bytetrack", "botsort", "botsort-clipreid"),
                              default="bytetrack")
@@ -40,6 +41,7 @@ def main() -> None:
     tracking.add_argument("--reid-weights", type=Path, help="official CLIP-ReID ViT-B/16 checkpoint")
     tracking.add_argument("--reid-batch-size", type=positive, help="maximum crops per batch (default 16)")
     tracking.add_argument("--appearance-weight", type=float, help="cosine cost weight (default 0.5)")
+    tracking.add_argument("--parallel-motion", action="store_true", help="overlap sparse optical flow with CLIP-ReID")
     args = parser.parse_args()
     if args.command == "cases":
         cases.run(args)
@@ -65,7 +67,7 @@ def main() -> None:
             print(f"{path} ({seconds:.2f}s)", flush=True)
         return
     if args.command == "eval":
-        evaluate(args.split, sequences, output, variant)
+        evaluate(args.split, sequences, output, variant, args.benchmark)
         return
 
     from .baseline import track
@@ -78,7 +80,7 @@ def main() -> None:
             parser.error("--appearance-weight must be in [0, 1]")
         from .reid import ClipReID
         extractor = ClipReID(args.reid_weights, args.device, args.reid_batch_size or 16)
-    elif args.reid_weights or args.appearance_weight is not None or args.reid_batch_size:
+    elif args.reid_weights or args.appearance_weight is not None or args.reid_batch_size or args.parallel_motion:
         parser.error("ReID options require --tracker botsort-clipreid")
     track_dir = output / variant
     timings = []
@@ -87,7 +89,7 @@ def main() -> None:
         cache = args.detections / split_name / f"{sequence.name}.npz" if args.detections else None
         seconds = track(sequence, args.tracker, args.weights, args.device, path, cache=cache,
                         extractor=extractor, appearance_weight=appearance_weight,
-                        adaptive=args.adaptive, memory=args.memory)
+                        adaptive=args.adaptive, memory=args.memory, parallel_motion=args.parallel_motion)
         timings.append((sequence.name, len(sequence.frames), f"{seconds:.6f}"))
         print(f"{path} ({seconds:.2f}s tracker)", flush=True)
     with atomic_open(track_dir / "timing.csv", "w", encoding="utf-8", newline="") as stream:

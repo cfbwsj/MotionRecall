@@ -8,6 +8,25 @@ from ultralytics.utils.checks import check_yaml
 from .occlusion import MemoryTrack, observation_quality
 
 
+class ParallelMotion:
+    """Start sparse optical flow during appearance inference and join at BoT-SORT's GMC step."""
+
+    def __init__(self, gmc, executor):
+        if gmc.method != "sparseOptFlow":
+            raise ValueError("Parallel motion requires sparseOptFlow, which is independent of detections")
+        self.gmc = gmc
+        self.executor = executor
+
+    def start(self, image):
+        self.pending = self.executor.submit(self.gmc.apply, image)
+
+    def apply(self, image, detections):
+        return self.pending.result()
+
+    def reset_params(self):
+        self.gmc.reset_params()
+
+
 class ClipBoTSORT(BOTSORT):
     def __init__(self, args, extractor, appearance_weight: float, adaptive=False, memory=False):
         super().__init__(args)
@@ -19,6 +38,8 @@ class ClipBoTSORT(BOTSORT):
         self.memory = memory
 
     def update(self, results, img):
+        if isinstance(self.gmc, ParallelMotion):
+            self.gmc.start(img)
         features = self.extractor(img, results.xyxy)
         if self.adaptive or self.memory:
             quality = observation_quality(results.xyxy, results.conf, img.shape)

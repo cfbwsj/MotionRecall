@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import cv2
 import numpy as np
 import torch
 from PIL import Image
@@ -53,7 +54,8 @@ class ClipReID:
             chunk = valid[start:start + self.batch_size]
             crops = []
             for _, left, top, right, bottom in chunk:
-                rgb = image[top:bottom, left:right, ::-1]
+                # Convert directly into contiguous RGB storage before Pillow resizes the crop.
+                rgb = cv2.cvtColor(image[top:bottom, left:right], cv2.COLOR_BGR2RGB)
                 crop = Image.fromarray(rgb).resize((128, 256), Image.Resampling.BILINEAR)
                 crops.append(np.asarray(crop))
             batch = torch.from_numpy(np.stack(crops)).permute(0, 3, 1, 2)
