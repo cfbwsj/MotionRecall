@@ -38,8 +38,9 @@ def overlaps(left, right):
     return common / (areas + (b[:, 2:] - b[:, :2]).prod(axis=1) - common)
 
 
-def switches(tracks, truth):
-    last_seen, previous = {}, {}
+def matches(tracks, truth):
+    """Yield CLEAR assignments in sequence order, retaining history across empty frames."""
+    previous = {}
     for frame in sorted(truth):
         preds, labels = tracks.get(frame), truth[frame]
         if not preds or not labels:
@@ -55,11 +56,18 @@ def switches(tracks, truth):
             if score[r, c] == 0:
                 continue
             gid, tid = gt_ids[r], track_ids[c]
+            previous[gid] = tid
+        yield frame, previous
+
+
+def switches(tracks, truth):
+    last_seen = {}
+    for frame, assignments in matches(tracks, truth):
+        for gid, tid in assignments.items():
             if gid in last_seen:
                 before, old = last_seen[gid]
                 if old != tid:
                     yield frame, before, "id_switch", [old, tid], gid
-            previous[gid] = tid
             last_seen[gid] = frame, tid
 
 

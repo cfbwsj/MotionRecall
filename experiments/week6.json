@@ -1,0 +1,11 @@
+{
+  "split": "data/DanceTrack/val",
+  "manifest": "runs/week4/sample.jsonl",
+  "reviews": "experiments/dancetrack-qwen-week4.csv",
+  "tracks": "runs/week5/val",
+  "index": "runs/week4/search.npz",
+  "model_dir": "data/week4/chinese-clip",
+  "detections": "runs/week2/detections/val",
+  "inputs": "runs/week5/inputs/val",
+  "reid_weights": "data/clipreid_market1501.pth"
+}

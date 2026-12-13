@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MotionRecall · 轨迹复核</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/viewer.css">
+  <script defer src="/viewer.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><i></i>MotionRecall</div>
+    <span class="page-name">轨迹复核</span>
+    <span class="dataset">DanceTrack <b>/</b> 验证集</span>
+  </header>
+  <div class="workspace">
+    <aside>
+      <div class="filters">
+        <h2>困难片段 <span id="count"></span></h2>
+        <form id="search" role="search">
+          <input id="query" type="search" aria-label="搜索片段" maxlength="256" placeholder="序列、帧号或复核关键词">
+          <button aria-label="搜索" title="搜索"><span class="lens"></span></button>
+        </form>
+        <div class="options">
+          <select id="mode" aria-label="检索方式" hidden><option value="text">关键词</option><option value="semantic">语义检索</option></select>
+          <select id="outcome" aria-label="对照策略的结果">
+            <option value="all">全部结果</option><option value="same">ID 保持</option>
+            <option value="changed">ID 变化</option><option value="missing">缺少匹配</option>
+          </select>
+        </div>
+      </div>
+      <div id="results" aria-label="片段列表"></div>
+      <p id="searchStatus" role="status"></p>
+    </aside>
+    <main>
+      <p id="error" role="alert"></p>
+      <div id="empty" hidden>没有符合条件的片段，请调整检索条件。</div>
+      <article id="clip" hidden>
+        <div class="heading">
+          <div>
+            <h1 id="sequence"></h1>
+            <div class="meta"><strong id="target"></strong><span id="event"></span></div>
+          </div>
+          <div class="actions">
+            <label><input id="focus" type="checkbox"> 仅看目标</label>
+            <button id="rerun" class="primary" hidden>重跑当前策略</button>
+          </div>
+        </div>
+        <div class="screens">
+          <section>
+            <div class="pane-title"><span class="dot fixed"></span>固定权重 <small>基线</small><strong id="leftID"></strong></div>
+            <canvas id="left" aria-label="固定权重轨迹画面"></canvas>
+            <div id="leftPair" class="pair"></div>
+          </section>
+          <section>
+            <div class="pane-title"><span class="dot variant"></span>
+              <select id="variant" aria-label="对照策略">
+                <option value="memory">时序记忆库</option><option value="adaptive">动态权重</option>
+                <option value="adaptive-memory">动态权重 + 记忆库</option>
+              </select>
+              <strong id="rightID"></strong>
+            </div>
+            <canvas id="right" aria-label="对照策略轨迹画面"></canvas>
+            <div id="rightPair" class="pair"></div>
+          </section>
+        </div>
+        <section class="player">
+          <div class="timeline">
+            <span id="start"></span>
+            <div class="rail"><i></i><input id="frame" type="range" aria-label="当前帧"></div>
+            <span id="end"></span>
+          </div>
+          <div class="controls">
+            <div class="steppers">
+              <button id="prev" title="上一帧 (←)" aria-label="上一帧"><i></i></button>
+              <button id="play" class="primary" title="播放或暂停 (空格)" aria-label="播放"><i></i></button>
+              <button id="next" title="下一帧 (→)" aria-label="下一帧"><i></i></button>
+              <span id="current"></span>
+            </div>
+            <div class="jumps"><button id="before"></button><button id="jump"></button></div>
+            <select id="speed" aria-label="播放速度"><option value="2">2 帧/秒</option><option value="6" selected>6 帧/秒</option><option value="12">12 帧/秒</option><option value="24">24 帧/秒</option></select>
+          </div>
+        </section>
+        <p id="runStatus" role="status"></p>
+        <section class="notes" id="notes" hidden>
+          <div><h2>画面复核</h2><span id="tag"></span><span id="verdict"></span></div>
+          <p id="note"></p>
+          <details><summary>Qwen2-VL 原始描述</summary><p id="description"></p></details>
+        </section>
+      </article>
+    </main>
+  </div>
+</body>
+</html>

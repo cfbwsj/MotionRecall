@@ -7,6 +7,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from motionrecall.association import make_tracker
+from motionrecall.baseline import VARIANTS
 from motionrecall.dataset import read_split
 from motionrecall.detections import read_frame, replay
 from motionrecall.files import atomic_open
@@ -14,8 +15,6 @@ from motionrecall.reid import ClipReID
 
 
 WINDOWS = (("dancetrack0004", 1, 100), ("dancetrack0004", 670, 760), ("dancetrack0043", 1, 183))
-VARIANTS = (("fixed", False, False), ("adaptive", True, False),
-            ("memory", False, True), ("adaptive-memory", True, True))
 
 
 def intersection(a, b):

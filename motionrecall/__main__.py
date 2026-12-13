@@ -19,6 +19,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="MotionRecall · DanceTrack and MOT17 tracking experiments")
     commands = parser.add_subparsers(dest="command", required=True)
     cases.add_commands(commands, positive)
+    view = commands.add_parser("view", help="compare ID switches on a local synchronized timeline")
+    view.add_argument("--config", type=Path, default=Path("experiments/week6.json"))
+    view.add_argument("--port", type=positive, default=8765)
+    view.add_argument("--semantic", action="store_true", help="enable Chinese-CLIP / FAISS search")
+    view.add_argument("--device", default="cpu", help="device for semantic search")
+    view.add_argument("--rerun", action="store_true", help="allow replay from cached tracking inputs")
     inspect = commands.add_parser("inspect", help="check frame order and sequence length")
     detect = commands.add_parser("detect", help="save shared YOLO detections")
     tracking = commands.add_parser("track", help="write MOT trajectories")
@@ -43,6 +49,10 @@ def main() -> None:
     tracking.add_argument("--appearance-weight", type=float, help="cosine cost weight (default 0.5)")
     tracking.add_argument("--parallel-motion", action="store_true", help="overlap sparse optical flow with CLIP-ReID")
     args = parser.parse_args()
+    if args.command == "view":
+        from .viewer import serve
+        serve(args)
+        return
     if args.command == "cases":
         cases.run(args)
         return

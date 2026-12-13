@@ -6,7 +6,17 @@
 
 MotionRecall 把跟踪结果和原始画面连起来。从逐帧轨迹中找到身份切换或可疑中断后，可以检索“多人交叉且遮挡严重”，跳回原序列查看切换前后的 ID 和关键帧，并记录是否认可模型提出的原因。
 
-**开发进度 5/6。** 已完成 DanceTrack 全验证集四组消融、MOT17 两条序列的留出验证，以及基于 Qwen2-VL 和 Chinese-CLIP 的困难片段分析与检索。第 6 周将制作轨迹回放界面、实验报告和演示视频。
+**开发进度 6/6。** 在 DanceTrack 全验证集上，相比固定权重的 BoT-SORT + CLIP-ReID，仅启用时序记忆库使 HOTA 提高 **4.00 个百分点**，IDF1 提高 **6.78 个百分点**，身份切换减少 **29.35%**。MOT17 的两条留出序列上，IDF1 提高 0.93 个百分点。
+
+[观看 45 秒演示](docs/demo.mp4) · [阅读实验报告](docs/experiment-report.md) · [查看消融表](experiments/ablation-week5.csv) · [查看逐事件回归](experiments/regression-week6.csv)
+
+## 第 6 周 · 轨迹复核与样本回归
+
+在 `dancetrack0043` 中，穿白裙的舞者同时举起红绸。第 177 到 178 帧，固定权重把 GT 7 的 ID 从 46 换成了 55，记忆库组也从 1 换成了 4。把右侧策略切换为动态权重，两个观察点都匹配到 ID 119。点击「重跑当前策略」可从第 1 帧重新执行关联，核对窗口内每帧的预测框和该目标的匹配结果。
+
+[![MotionRecall 双路回放，固定权重与动态权重在第 178 帧的 ID 对照](docs/review.png)](docs/demo.mp4)
+
+回归选用第 4 周已复核的 12 个基线切换片段。每种策略独立编号，比较同一真值目标在基线上次匹配帧和事件帧的预测 ID。仅记忆库组有 6 个片段的两端 ID 相同，5 个不同，1 个缺少匹配。四组策略共 48 个窗口的重跑结果均与第 5 周保存的窗口一致。全序列指标见下节。[界面启动和批量回归](#复现第-6-周)
 
 ## 第 5 周 · 四组消融和跨数据集验证
 
@@ -110,7 +120,7 @@ Qwen 在 12 条样本中有 11 条给出“相似外观”，1 条给出“姿�
 
 ## 系统架构
 
-实线表示当前可运行的数据流，虚线表示计划接入的模块。
+跟踪、评测和片段复核共享序列名与原始帧号。回归时复用缓存，从序列起点重建跟踪状态。
 
 ```mermaid
 flowchart TD
@@ -136,7 +146,13 @@ flowchart TD
     Events --> Search["原始关键帧 → Chinese-CLIP / FAISS 中文检索"]
     VLM --> Cases["片段复核记录"]
     Search --> Cases
-    Cases -.-> Eval
+    Cases --> View["双路回放 / 事件帧定位 / 策略对照"]
+    Tracks --> View
+    Frames --> View
+    View --> Regression["按选中策略从第 1 帧重跑"]
+    Replay --> Regression
+    Regression --> Check["逐帧核对预测框与目标匹配"]
+    Tracks --> Check
 ```
 
 **逐帧跟踪。** 当前按数字帧号读取图像，同一序列内延续跟踪状态，切换序列时重新初始化。两种基线共用 YOLO 权重、行人类别和检测置信度阈值。BoT-SORT 使用当前依赖版本自带的配置，默认关闭 ReID，便于后续单独测量引入外观特征的收益。
@@ -164,6 +180,7 @@ flowchart TD
 | CLIP-ReID、OpenCLIP | 使用 OpenCLIP 的 ViT-B/16 加载论文作者的行人权重，提取身份特征并计算匹配代价 | 已接入 |
 | Qwen2-VL、llama.cpp | 本地多模态服务接收关键帧拼图，输出场景描述及候选原因标签 | 已接入，实测 2B Instruct 量化模型 |
 | Chinese-CLIP、Transformers、FAISS CPU | 使用同一图文模型编码关键帧和中文查询，进行精确余弦检索 | 已接入，实测 ViT-B/16 |
+| Python HTTP 服务、JavaScript、Canvas | 在本机检索片段，同步绘制两组预测框、短轨迹和 ID，触发单策略回归 | 已接入 |
 
 当前基线的依赖版本见 [requirements.txt](requirements.txt)。
 
@@ -293,11 +310,37 @@ python -m motionrecall eval data/MOT17/holdout --benchmark MOT17 --tracker botso
 python -m experiments.profile_tracking --device 0 --output runs/week5/profile.csv
 ```
 
+### 复现第 6 周
+
+以下命令在仓库根目录执行。[默认配置](experiments/week6.json)中的相对路径都以当前工作目录为基准。界面使用 DanceTrack 有标注的 `id_switch` 清单、原图、真值和第 5 周四组轨迹。已有第 4 周 `sample.jsonl` 时可直接启动。也可以在第 5 周的固定组轨迹上重新提取相同的 12 个片段。
+
+```shell
+python -m motionrecall cases mine data/DanceTrack/val runs/week5/val/botsort-clipreid/data --labels required --sequence dancetrack0004 --sequence dancetrack0005 --sequence dancetrack0019 --sequence dancetrack0043 --per-sequence 3 --output runs/week4/sample.jsonl
+python -m motionrecall view
+```
+
+打开 [本机轨迹复核界面](http://127.0.0.1:8765/)。可按序列、事件帧号、复核文字搜索，按右侧策略的结果筛选。选择片段会定位到事件帧，左右键逐帧查看，点击「上次匹配」或「事件帧」在两端跳转。橙色和绿色高亮框分别对应基线和对照策略。当前帧缺少预测匹配时，用黄色虚线标出可用的 GT 框。地址栏的片段链接可用于再次打开同一事件。
+
+**语义检索与单片段回归。** 按第 4 周生成 `runs/week4/search.npz`，按第 5 周准备缓存后，用下面的命令启动。`--semantic` 和 `--rerun` 可分别启用。前者加载本地 Chinese-CLIP 和 FAISS 索引，后者读取检测、外观向量及相机运动缓存。界面中的 Qwen 描述和复核意见来自[已提交的 CSV](experiments/dancetrack-qwen-week4.csv)。更换样本集时同步更新 `reviews`，也可移除该字段。
+
+```shell
+python -m motionrecall view --semantic --rerun
+```
+
+选择「语义检索」，输入「户外树下穿白裙挥红绸的舞者」后回车。打开第三条结果，切换右侧的「时序记忆库」和「动态权重」，再点「重跑当前策略」。界面核对当前策略和已保存结果是否一致，并显示重跑得到的两个 ID。服务监听 `127.0.0.1`，可通过 `--port` 指定端口，用 `Ctrl+C` 退出。
+
+**批量回归。** 依次重跑每个入选序列的四组关联，按片段输出 `same`、`changed` 或 `missing` 以及与保存窗口的逐帧对比结果。输出文件默认为 `runs/week6/regression.csv`。出现差异时命令返回非零退出码。可用 `--config` 指定另一份路径配置。
+
+```shell
+python -m experiments.regression --config experiments/week6.json
+python -m unittest discover -s tests -v
+```
+
 ## 代码结构
 
 | 模块 | 入口与职责 |
 | --- | --- |
-| [motionrecall/\_\_main\_\_.py](motionrecall/__main__.py) | 提供 `inspect`、`detect`、`track`、`eval` 和 `cases` 命令 |
+| [motionrecall/\_\_main\_\_.py](motionrecall/__main__.py) | 提供 `inspect`、`detect`、`track`、`eval`、`cases` 和 `view` 命令 |
 | [motionrecall/dataset.py](motionrecall/dataset.py) | 枚举序列，检查帧号连续性，并在有 `seqinfo.ini` 时核对帧数 |
 | [motionrecall/baseline.py](motionrecall/baseline.py) | 调用检测器与跟踪器，将结果写为 MOTChallenge 十列格式 |
 | [motionrecall/detections.py](motionrecall/detections.py) | 批量检测，按原始帧顺序缓存与回放检测框 |
@@ -311,6 +354,8 @@ python -m experiments.profile_tracking --device 0 --output runs/week5/profile.cs
 | [motionrecall/cases.py](motionrecall/cases.py) | 管理事件清单、模型输出和复核记录，提供五个离线子命令 |
 | [motionrecall/case_analysis.py](motionrecall/case_analysis.py) | 绘制事件拼图，请求 Qwen-VL 并校验描述与原因标签 |
 | [motionrecall/case_search.py](motionrecall/case_search.py) | 用 Chinese-CLIP 编码整帧和文本，构建 FAISS 索引并返回带原帧位置的结果 |
+| [复核数据](motionrecall/review.py) · [本机服务](motionrecall/viewer.py) · [回放界面](motionrecall/web/) | 根据同一 GT 对齐各组轨迹，按事件检索、同步回放并重跑 |
+| [回归脚本](experiments/regression.py) · [配置](experiments/week6.json) | 从共享输入复算四组策略，检查窗口内预测框与身份匹配 |
 
 ## 六周实施计划
 
@@ -337,7 +382,7 @@ python -m experiments.profile_tracking --device 0 --output runs/week5/profile.cs
 - 已在 DanceTrack 验证集与 MOT17 留出序列上对照四组关联策略，分别报告整体、逐序列和三类困难窗口的 HOTA、IDF1、IDSW 及其变化。
 - 已接入 MOT17 评测预处理和并行光流，按相同配置分段计时并核对轨迹输出。
 
-### 第 6 周 · 可视化与项目交付
+### 第 6 周 · 可视化与项目交付（已完成）
 
-- 实现轨迹叠加回放与困难片段检索界面，支持跳到事件帧，并排查看基线和改进方法在同一时刻分配的 ID。
-- 发布可复现实验配置、消融表和实验报告，附代表性成功与失败案例。演示视频从一次身份切换开始，展示如何检索同类片段、修改关联策略，并重跑回归样本验证效果。
+- 已接入双路同步回放、事件跳转、关键词与中文语义检索，可切换三种改进策略并对当前片段重跑关联。
+- 已发布回归配置和逐事件明细，覆盖四组策略的 48 个窗口。实验报告和演示视频展示了身份保持、持续切换与缺少匹配的案例及复核方法。

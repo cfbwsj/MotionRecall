@@ -9,10 +9,9 @@ import numpy as np
 import trackeval
 
 from experiments.prepare_ablation import digest
-from experiments.replay_occlusions import VARIANTS
 from experiments.scenes import scene_windows, slice_data
 from motionrecall.association import make_tracker
-from motionrecall.baseline import write_rows
+from motionrecall.baseline import VARIANTS, tracker_name, write_rows
 from motionrecall.dataset import read_split
 from motionrecall.detections import replay
 from motionrecall.evaluation import tracking_dataset
@@ -49,10 +48,10 @@ def load_frames(sequence, detections, inputs, weights_hash):
     return frames
 
 
-def replay_variants(sequence, frames, folder):
+def replay_variants(sequence, frames, folder, variants=VARIANTS):
     names = []
-    for label, adaptive, memory in VARIANTS:
-        name = "botsort-clipreid" + ("" if label == "fixed" else "-" + label)
+    for label, adaptive, memory in variants:
+        name = tracker_name(label)
         names.append(name)
         tracker = make_tracker("botsort-clipreid", lambda frame, _: frame.features,
                                adaptive=adaptive, memory=memory)

@@ -8,6 +8,14 @@ from .detections import predictions, replay
 from .files import atomic_open
 
 
+VARIANTS = (("fixed", False, False), ("adaptive", True, False),
+            ("memory", False, True), ("adaptive-memory", True, True))
+
+
+def tracker_name(label):
+    return "botsort-clipreid" + ("" if label == "fixed" else "-" + label)
+
+
 def write_rows(stream, index, rows, shape):
     from ultralytics.utils.ops import clip_boxes
 
